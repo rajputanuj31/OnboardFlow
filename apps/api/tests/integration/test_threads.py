@@ -274,6 +274,12 @@ async def test_questions_need_a_ready_snapshot_and_a_size_limit(live: Live) -> N
         missing = await client.post("/threads", json={"snapshot_id": str(uuid.uuid4())})
         assert missing.status_code == 404
         thread_id = await _new_thread(client, live)
+
+        live.app.state.chat_model = None  # independent of any OPENAI_API_KEY on this machine
+        no_model = await client.post(f"/threads/{thread_id}/messages", json={"content": "hi"})
+        assert no_model.status_code == 503
+
+        live.app.state.chat_model = ScriptedModel([])
         too_long = await client.post(
             f"/threads/{thread_id}/messages", json={"content": "x" * 13_000}
         )
