@@ -36,14 +36,14 @@ from typing import Any
 import openai
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from onboardflow.agent.graph import ANSWER_GRAPH, Deps, prompt_version
 from onboardflow.agent.history import compact, history_items
 from onboardflow.agent.llm import ChatModel
-from onboardflow.agent.loop import AgentOutcome
+from onboardflow.agent.loop import AgentOutcome, args_preview
 from onboardflow.db.models import Message, MessageStatus, Repo, Snapshot, SnapshotStatus, Thread
 from onboardflow.ingest.cleanup import requeue, touch
 from onboardflow.ingest.pipeline import checkout_dir
@@ -58,6 +58,7 @@ router = APIRouter(tags=["threads"])
 OWNER_COOKIE = "of_owner"
 HEARTBEAT_S = 15.0
 _BACKGROUND: set[asyncio.Task[Any]] = set()  # strong refs for fire-and-forget work
+LIST_LIMIT = 50  # threads shown in the sidebar
 
 
 # ── schemas ──
@@ -76,6 +77,16 @@ class ThreadOut(BaseModel):
     created_at: datetime
 
 
+class ToolStepOut(BaseModel):
+    """One tool call the agent made for an answer (from the saved trace)."""
+
+    name: str
+    args: dict[str, JsonValue]
+    error: bool = False
+    truncated: bool = False
+    repeat: bool = False  # same call as an earlier one; answered from memory
+
+
 class MessageOut(BaseModel):
     id: uuid.UUID
     role: str
@@ -86,7 +97,25 @@ class MessageOut(BaseModel):
     latency_ms: int | None
     tool_calls: int | None
     files_read: list[str] | None
+    steps: list[ToolStepOut]
     created_at: datetime
+
+
+def _steps(trace: list[dict[str, Any]] | None) -> list[ToolStepOut]:
+    steps: list[ToolStepOut] = []
+    for entry in trace or []:
+        if entry.get("kind") != "tool" or entry.get("skipped"):
+            continue
+        steps.append(
+            ToolStepOut(
+                name=str(entry.get("name", "")),
+                args=args_preview(str(entry.get("args") or "")),
+                error=bool(entry.get("error")),
+                truncated=bool(entry.get("truncated")),
+                repeat=bool(entry.get("repeat")),
+            )
+        )
+    return steps
 
 
 class ThreadDetailOut(ThreadOut):
@@ -179,6 +208,32 @@ async def create_thread(body: CreateThreadIn, request: Request, response: Respon
     return _thread_out(thread, snapshot, repo)
 
 
+@router.get("/threads")
+async def list_threads(request: Request) -> list[ThreadOut]:
+    """The caller's own threads (by owner cookie), most recently active first."""
+    owner = _owner_hash(request)
+    if owner is None:
+        return []
+    last_active = (
+        select(func.max(Message.created_at))
+        .where(Message.thread_id == Thread.id)
+        .correlate(Thread)
+        .scalar_subquery()
+    )
+    async with request.app.state.sessions() as session:
+        rows = (
+            await session.execute(
+                select(Thread, Snapshot, Repo)
+                .join(Snapshot, Snapshot.id == Thread.snapshot_id)
+                .join(Repo, Repo.id == Snapshot.repo_id)
+                .where(Thread.owner_token_hash == owner)
+                .order_by(func.coalesce(last_active, Thread.created_at).desc())
+                .limit(LIST_LIMIT)
+            )
+        ).all()
+    return [_thread_out(thread, snapshot, repo) for thread, snapshot, repo in rows]
+
+
 @router.get("/threads/{thread_id}", responses={404: {}})
 async def get_thread(thread_id: uuid.UUID, request: Request) -> ThreadDetailOut:
     thread, snapshot, repo = await _owned(request.app.state.sessions, thread_id, request)
@@ -199,6 +254,7 @@ async def get_thread(thread_id: uuid.UUID, request: Request) -> ThreadDetailOut:
                 latency_ms=m.latency_ms,
                 tool_calls=m.tool_calls,
                 files_read=m.files_read,
+                steps=_steps(m.tool_trace),
                 created_at=m.created_at,
             )
             for m in messages

@@ -1,0 +1,243 @@
+@import "tailwindcss";
+
+/* OnboardFlow design tokens: warm near-black, warm ink, one brass accent used sparingly. */
+@theme {
+  --color-canvas: #0b0b0c;
+  --color-surface: #111113;
+  --color-raised: #18181b;
+  --color-line: rgb(255 255 255 / 0.07);
+  --color-line-strong: rgb(255 255 255 / 0.13);
+  --color-ink: #edece7;
+  --color-ink-soft: #c8c6bf;
+  --color-muted: #8d8b85;
+  --color-faint: #5f5e59;
+  --color-accent: #d6b37c;
+  --color-accent-strong: #e8c995;
+  --color-danger: #e5907f;
+  --color-ok: #93c3a0;
+}
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-serif: var(--font-instrument-serif), ui-serif, Georgia, serif;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11";
+}
+
+::selection {
+  background: rgb(214 179 124 / 0.28);
+  color: var(--color-ink);
+}
+
+/* A very faint warm light from the top, so the canvas isn't flat. */
+.canvas-glow {
+  background:
+    radial-gradient(1100px 480px at 50% -180px, rgb(214 179 124 / 0.07), transparent 70%),
+    var(--color-canvas);
+}
+
+/* Fine dotted texture for hero areas. */
+.dot-grid {
+  background-image: radial-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, #000 30%, transparent 75%);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.07);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.14);
+  background-clip: padding-box;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise {
+  animation: rise 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+/* Status text that gently shimmers while the agent works. */
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+.shimmer {
+  background: linear-gradient(90deg, var(--color-muted) 30%, var(--color-ink) 50%, var(--color-muted) 70%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2.2s linear infinite;
+}
+
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
+.caret > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--color-accent);
+  animation: caret 1s step-end infinite;
+}
+
+/* Answer typography (model output rendered from markdown). */
+.answer {
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+.answer > :first-child {
+  margin-top: 0;
+}
+.answer > :last-child {
+  margin-bottom: 0;
+}
+.answer p {
+  margin: 0 0 1em;
+}
+.answer h1,
+.answer h2,
+.answer h3,
+.answer h4 {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  color: var(--color-ink);
+  letter-spacing: -0.005em;
+  line-height: 1.25;
+  margin: 1.6em 0 0.55em;
+}
+.answer h1 {
+  font-size: 1.7rem;
+}
+.answer h2 {
+  font-size: 1.45rem;
+}
+.answer h3 {
+  font-size: 1.22rem;
+}
+.answer h4 {
+  font-size: 1.05rem;
+}
+.answer strong {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.answer em {
+  color: var(--color-ink);
+}
+.answer ul,
+.answer ol {
+  margin: 0 0 1em;
+  padding-left: 1.3em;
+}
+.answer ul {
+  list-style: disc;
+}
+.answer ol {
+  list-style: decimal;
+}
+.answer li {
+  margin: 0.35em 0;
+  padding-left: 0.2em;
+}
+.answer li::marker {
+  color: var(--color-faint);
+}
+.answer :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  color: var(--color-ink);
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid var(--color-line);
+  border-radius: 5px;
+  padding: 0.08em 0.36em;
+}
+.answer a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-decoration-color: rgb(214 179 124 / 0.35);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.15s, color 0.15s;
+}
+.answer a:hover {
+  color: var(--color-accent-strong);
+  text-decoration-color: var(--color-accent);
+}
+.answer a > code {
+  color: var(--color-accent);
+  background: rgb(214 179 124 / 0.08);
+  border-color: rgb(214 179 124 / 0.22);
+}
+.answer a:hover > code {
+  color: var(--color-accent-strong);
+  border-color: rgb(214 179 124 / 0.45);
+}
+.answer blockquote {
+  border-left: 2px solid var(--color-line-strong);
+  padding-left: 1em;
+  color: var(--color-muted);
+  margin: 0 0 1em;
+}
+.answer hr {
+  border: 0;
+  border-top: 1px solid var(--color-line);
+  margin: 1.8em 0;
+}
+.answer table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  margin: 0 0 1.2em;
+  display: block;
+  overflow-x: auto;
+}
+.answer th,
+.answer td {
+  text-align: left;
+  padding: 0.5em 0.8em;
+  border-bottom: 1px solid var(--color-line);
+}
+.answer th {
+  color: var(--color-ink);
+  font-weight: 500;
+}

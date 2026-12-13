@@ -164,6 +164,10 @@ async def test_answer_streams_events_and_is_saved(live: Live) -> None:
     saved = detail["messages"][1]
     assert saved["content"].strip() == "spin returns 42 (pkg/core.py:2)."
     assert saved["tool_calls"] == 2
+    grep, read = saved["steps"]
+    assert (grep["name"], grep["args"]["pattern"]) == ("grep", "def spin")
+    assert (read["name"], read["args"]["path"]) == ("read_file", "pkg/core.py")
+    assert detail["messages"][0]["steps"] == []  # the user's message
     assert detail["title"] == "What does spin return?"
     async with live.sessions() as session:
         message = (
@@ -431,3 +435,18 @@ async def test_expired_snapshot_is_downloaded_again_on_use(live: Live) -> None:
     assert snapshot is not None
     assert snapshot.status == SnapshotStatus.QUEUED
     assert len(jobs) == 1
+
+
+async def test_listing_threads_shows_only_your_own(live: Live) -> None:
+    async with _client(live) as owner, _client(live) as stranger:
+        assert (await owner.get("/threads")).json() == []
+        first = await _new_thread(owner, live)
+        second = await _new_thread(owner, live)
+        await _new_thread(stranger, live)
+        live.app.state.chat_model = ScriptedModel([answer("ok")])
+        await _ask(owner, first, "most recent activity")  # moves `first` to the top
+
+        listed = (await owner.get("/threads")).json()
+        assert [t["id"] for t in listed] == [first, second]
+        assert listed[0]["repo"] == "acme/widgets"
+        assert len((await stranger.get("/threads")).json()) == 1

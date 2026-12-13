@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -59,3 +60,10 @@ def test_env_example_lists_every_required_key() -> None:
     rendered = render_env_example()
     assert "DATABASE__URL=\n" in rendered
     assert "DEMO__DAILY_BUDGET_USD=2.0" in rendered
+
+
+def test_committed_openapi_schema_is_current() -> None:
+    from onboardflow.openapi import render
+
+    committed = Path(__file__).parents[3] / "web" / "openapi.json"
+    assert committed.read_text() == render(), "API changed: run `make web-types`"

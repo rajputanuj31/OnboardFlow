@@ -64,6 +64,34 @@ jobs:
       - name: Unit tests (hermetic, no model calls)
         run: uv --directory evals run pytest
 
+  web:
+    name: web (lint, types, tests, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: API types match openapi.json
+        run: npm run gen:api && git diff --exit-code src/lib/api-types.ts
+      - name: Lint
+        run: npm run lint
+      - name: Type check
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Dependency audit
+        run: npm audit
+
   security:
     name: security (secrets, dependencies)
     runs-on: ubuntu-latest

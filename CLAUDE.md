@@ -7,7 +7,12 @@ plan before starting work. v2 is preserved at git tag `v2.0.0` and on `main`. Al
 ## Layout
 - `apps/api/` — FastAPI backend, Python 3.13, package `onboardflow` (src layout), managed with uv.
 - Background worker: `onboardflow.worker` in the same package (`make worker`); jobs live in
-  Postgres (`onboardflow/jobs.py`). `apps/web/` (step 8) — added later.
+  Postgres (`onboardflow/jobs.py`).
+- `apps/web/` — Next.js 16 app (read `apps/web/AGENTS.md`: this Next version has breaking changes).
+  The browser calls `/api/*`, rewritten to `API_URL` (`next.config.ts`), so the owner cookie is
+  first-party. API types are generated (`make web-types` after any API change; a test fails on
+  drift). Server is the source of truth; localStorage holds only the visitor's own key. Web tests
+  are vitest unit tests; check the UI by hand with Claude in Chrome (no Playwright).
 - Migrations: Alembic in `apps/api/migrations` (`make migrate`; `make db-check` fails on drift).
 - Agent: `onboardflow/agent/` (LangGraph `route -> qa|reply`; the tool loop in `loop.py` talks to the
   model through the `ChatModel` protocol in `llm.py`, so tests use `tests/fakes.py:ScriptedModel`).
@@ -25,7 +30,7 @@ plan before starting work. v2 is preserved at git tag `v2.0.0` and on `main`. Al
   cache, raw downloads, the v2 baseline install).
 
 ## Commands (run from repo root)
-- `make install` · `make up` / `make down` · `make migrate` · `make dev` · `make worker`
+- `make install` · `make up` / `make down` · `make migrate` · `make dev` · `make worker` · `make web-dev`
 - `make lint` · `make typecheck` · `make test` · `make test-integration` (needs `make up`)
 - `make env-example` after any change to `settings.py`
 - `make audit` · `make secrets-scan`

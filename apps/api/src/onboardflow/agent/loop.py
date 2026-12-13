@@ -31,6 +31,16 @@ REPEAT_MESSAGE = (
 )
 
 
+# Shown to the user when a budget ends the search early (a UI note; never sent to the model).
+STOP_NOTES = {
+    "tool_budget": "Used all its searches",
+    "token_budget": "Reached its reading limit",
+    "time_budget": "Ran out of time",
+    "turn_budget": "Reached its step limit",
+    "loop_detected": "Stopped repeating the same searches",
+}
+
+
 @dataclass
 class AgentOutcome:
     answer: str
@@ -172,7 +182,8 @@ async def run_agent(
         await emit(
             {
                 "type": "note",
-                "text": f"Stopped searching ({stop_reason}); answering with what was found.",
+                "text": f"{STOP_NOTES.get(stop_reason, 'Stopped searching')}; "
+                "answering with what was found.",
             }
         )
         turns += 1
@@ -210,7 +221,7 @@ async def _run_tool(
                 "type": "tool_call",
                 "id": call.call_id,
                 "name": call.name,
-                "args": _args_preview(call.arguments),
+                "args": args_preview(call.arguments),
                 "repeat": True,
             }
         )
@@ -221,7 +232,7 @@ async def _run_tool(
             "type": "tool_call",
             "id": call.call_id,
             "name": call.name,
-            "args": _args_preview(call.arguments),
+            "args": args_preview(call.arguments),
         }
     )
     started = time.monotonic()
@@ -266,7 +277,8 @@ def _canonical(arguments: str) -> str:
         return arguments
 
 
-def _args_preview(arguments: str) -> dict[str, Any]:
+def args_preview(arguments: str) -> dict[str, Any]:
+    """Tool-call arguments as shown to the user: parsed, with empty/default values dropped."""
     try:
         parsed = json.loads(arguments or "{}")
     except json.JSONDecodeError:

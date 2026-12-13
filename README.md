@@ -2,11 +2,14 @@
 
 **Ask questions about any GitHub repository and get answers that cite exact files and lines.**
 
-> **v3 is under active development** on the `v3` branch. Today it is an API (no web app yet).
+> **v3 is under active development** on the `v3` branch (not deployed yet).
 > The previous version (v2: LangGraph multi-agent Q&A over a Qdrant vector index, with a
 > Next.js frontend) is on `main` and at tag [`v2.0.0`](../../tree/v2.0.0).
 
 ## What works today
+- **A web app**: paste a repo URL (or try the demo repo), watch it download, then ask questions.
+  Answers stream in with the agent's search steps, and every `path:line` citation links to those
+  exact lines on GitHub at the indexed commit. You can stop an answer midway.
 - **Add a repo** by URL. The worker downloads that commit (shallow clone) and catalogues every
   file. Each commit is indexed once; adding it again is free and instant.
 - **Ask questions** in a thread. One agent searches the real code with three tools (`grep`,
@@ -22,7 +25,7 @@
 - **Disk cleanup**: repo copies unused for 7 days are deleted and re-downloaded automatically
   the next time someone asks about them.
 
-Not built (yet): a web app for v3, deployment.
+Not done yet: deployment.
 
 ## Results (step 4 evaluation)
 249 questions over 5 repos, each system graded by an LLM judge against reference answers.
@@ -64,9 +67,10 @@ make up                 # Postgres, waits until healthy
 make migrate            # database schema
 make dev                # API on http://localhost:8000
 make worker             # background worker (in another terminal)
+make web-dev            # web app on http://localhost:3000 (in another terminal)
 ```
 
-Ask a question:
+Or use the API directly:
 
 ```bash
 # Add a repo; poll GET /snapshots/{id} until "status": "ready"
@@ -85,13 +89,14 @@ Without `X-OpenAI-Key`, the server's `OPENAI_API_KEY` answers questions about th
 only (`DEMO__REPO`, `DEMO__DAILY_BUDGET_USD`, `DEMO__QUESTIONS_PER_HOUR`). `GET /demo` shows
 whether the demo is available. All settings and their defaults are in `.env.example`.
 
-Checks: `make lint typecheck test`, `make test-integration` (needs `make up`), `make audit`,
+Checks: `make lint typecheck test` (API, evals and web), `make test-integration` (needs `make up`), `make audit`,
 `make secrets-scan`. Evals: `make eval-estimate` (free), `make eval-quick`. Run `make help`
 for everything.
 
 ## Repository layout
 ```
 apps/api/   FastAPI backend and worker (Python 3.13, package `onboardflow`)
+apps/web/   Next.js web app (proxies /api to the backend; API types generated from openapi.json)
 evals/      eval harness, datasets, committed runs and reports
 infra/      docker compose (Postgres; plus Qdrant only for re-running the v2 baseline)
 ```
