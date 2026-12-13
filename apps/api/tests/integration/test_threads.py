@@ -25,6 +25,7 @@ from onboardflow.db.models import Job, Message, Repo, Snapshot, SnapshotStatus, 
 from onboardflow.ingest.pipeline import checkout_dir
 from onboardflow.main import create_app
 from onboardflow.ratelimit import RateLimiter
+from onboardflow.routers.demo import server_spend_today
 from onboardflow.routers.threads import DEMO_LIMIT, KEY_HEADER, OWNER_COOKIE, REDOWNLOADING
 from onboardflow.settings import DemoSettings, Settings
 from tests.fakes import ScriptedModel, answer, call, tools
@@ -236,6 +237,41 @@ async def test_disconnect_stops_the_model_and_saves_a_cancelled_message(live: Li
         ).scalar_one()
     assert saved.status == "cancelled"
     assert 0 < len(saved.content) < len(long_answer)
+
+
+async def test_stopped_answer_still_records_what_it_cost(live: Live) -> None:
+    # Two finished search turns, then the visitor stops while the answer streams. Those turns
+    # were paid for, so they must count toward the demo's daily cap.
+    long_answer = " ".join(f"word{i}" for i in range(200))
+    model = ScriptedModel(
+        [
+            tools(call("glob", pattern="*")),
+            tools(call("glob", pattern="**/*.py")),
+            answer(long_answer),
+        ],
+        delay_s=0.05,
+    )
+    live.app.state.chat_model = model
+    async with _client(live) as client:
+        thread_id = await _new_thread(client, live)
+        async with client.stream(
+            "POST", f"/threads/{thread_id}/messages", json={"content": "Explain everything"}
+        ) as response:
+            async for line in response.aiter_lines():
+                if line.startswith("data: ") and "word0" in line:
+                    break  # the answer has started streaming
+    await asyncio.sleep(1.0)
+
+    async with live.sessions() as session:
+        saved = (
+            await session.execute(select(Message).where(Message.role == "assistant"))
+        ).scalar_one()
+    assert saved.status == "cancelled"
+    assert saved.paid_by == "server"
+    assert saved.input_tokens == 200 + 1000 + 1000  # router + the two finished turns
+    assert saved.cost_usd is not None
+    assert float(saved.cost_usd) > 0
+    assert await server_spend_today(live.sessions) == pytest.approx(float(saved.cost_usd))
 
 
 async def test_off_topic_message_is_politely_refused_without_tools(live: Live) -> None:

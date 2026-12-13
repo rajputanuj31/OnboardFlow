@@ -9,14 +9,14 @@ Step 7 adds a multi-agent variant behind a flag and compares the two by ablation
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from onboardflow.agent.llm import ChatModel, Usage
-from onboardflow.agent.loop import AgentOutcome, Emit, run_agent
+from onboardflow.agent.loop import AgentOutcome, Emit, Spend, run_agent
 from onboardflow.agent.router import route
 from onboardflow.prompts import load_prompt
 from onboardflow.settings import AgentSettings
@@ -30,6 +30,7 @@ class Deps:
     tools: CodeTools
     emit: Emit
     repo_context: str
+    spend: Spend = field(default_factory=Spend)
 
 
 class AnswerState(TypedDict, total=False):
@@ -54,6 +55,7 @@ async def route_node(state: AnswerState, config: RunnableConfig) -> dict[str, An
     decision, usage, cost = await route(
         deps.model, deps.settings.router_model, state["question"], state.get("recent", [])
     )
+    deps.spend.add(usage, cost)
     return {
         "route": decision.route,
         "reply": decision.reply,
@@ -73,6 +75,7 @@ async def qa_node(state: AnswerState, config: RunnableConfig) -> dict[str, Any]:
         history=state.get("history", []),
         question=state["question"],
         emit=deps.emit,
+        spend=deps.spend,
     )
     return {"outcome": outcome}
 

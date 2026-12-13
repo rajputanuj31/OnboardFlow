@@ -31,6 +31,21 @@ REPEAT_MESSAGE = (
 )
 
 
+@dataclass
+class Spend:
+    """Running model spend for one answer, updated after every finished model call.
+
+    Lives outside the graph so a cancelled answer can still record what it already cost.
+    """
+
+    usage: Usage = field(default_factory=Usage)
+    cost_usd: float = 0.0
+
+    def add(self, usage: Usage, cost: float) -> None:
+        self.usage.add(usage)
+        self.cost_usd += cost
+
+
 # Shown to the user when a budget ends the search early (a UI note; never sent to the model).
 STOP_NOTES = {
     "tool_budget": "Used all its searches",
@@ -69,6 +84,7 @@ async def run_agent(
     history: list[dict[str, Any]],
     question: str,
     emit: Emit,
+    spend: Spend | None = None,
 ) -> AgentOutcome:
     started = time.monotonic()
     items: list[dict[str, Any]] = [*history, {"role": "user", "content": question}]
@@ -103,6 +119,8 @@ async def run_agent(
         usage.add(result.usage)
         turn_cost = cost_usd(settings.model, result.usage.input_tokens, result.usage.output_tokens)
         cost += turn_cost
+        if spend is not None:
+            spend.add(result.usage, turn_cost)
         trace.append(
             {
                 "kind": "model",

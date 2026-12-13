@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from onboardflow.agent.graph import ANSWER_GRAPH, Deps, prompt_version
 from onboardflow.agent.history import compact, history_items
 from onboardflow.agent.llm import ChatModel
-from onboardflow.agent.loop import AgentOutcome, args_preview
+from onboardflow.agent.loop import AgentOutcome, Spend, args_preview
 from onboardflow.db.models import Message, MessageStatus, Repo, Snapshot, SnapshotStatus, Thread
 from onboardflow.ingest.cleanup import requeue, touch
 from onboardflow.ingest.pipeline import checkout_dir
@@ -420,6 +420,7 @@ async def _stream(
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     answer_parts: list[str] = []
     result: dict[str, Any] = {}
+    spend = Spend()  # survives cancellation, unlike the graph state
 
     async def emit(event: dict[str, Any]) -> None:
         if event["type"] == "token":
@@ -436,6 +437,7 @@ async def _stream(
                 tools=tools,
                 emit=emit,
                 repo_context=repo_context,
+                spend=spend,
             )
             state = await ANSWER_GRAPH.ainvoke(
                 {
@@ -466,7 +468,15 @@ async def _stream(
         outcome: AgentOutcome = state["outcome"]
         outcome_status = MessageStatus(outcome.status)
         message_id = await _save_answer(
-            sessions, settings, thread, outcome.answer, outcome_status, paid_by, state, started
+            sessions,
+            settings,
+            thread,
+            outcome.answer,
+            outcome_status,
+            paid_by,
+            spend,
+            state,
+            started,
         )
         yield _sse(
             {
@@ -481,7 +491,7 @@ async def _stream(
                     "output_tokens": outcome.usage.output_tokens,
                     "cached_tokens": outcome.usage.cached_tokens,
                 },
-                "cost_usd": round(outcome.cost_usd + state.get("router_cost", 0.0), 6),
+                "cost_usd": round(spend.cost_usd, 6),
                 "latency_ms": round((time.monotonic() - started) * 1000),
             }
         )
@@ -507,6 +517,7 @@ async def _stream(
                     "".join(answer_parts),
                     outcome_status,
                     paid_by,
+                    spend,
                     result.get("state"),
                     started,
                 )
@@ -529,11 +540,14 @@ async def _save_answer(
     content: str,
     message_status: MessageStatus,
     paid_by: str,
+    spend: Spend,
     state: dict[str, Any] | None,
     started: float,
 ) -> uuid.UUID:
+    # A stopped or failed answer has no outcome, but every finished model call is in `spend`,
+    # so it still counts toward the demo's daily cap.
     outcome: AgentOutcome | None = (state or {}).get("outcome")
-    router_cost = (state or {}).get("router_cost", 0.0)
+    usage = outcome.usage if outcome else spend.usage
     message = Message(
         thread_id=thread.id,
         role="assistant",
@@ -543,10 +557,10 @@ async def _save_answer(
         paid_by=paid_by,
         model=settings.agent.model,
         prompt_version=prompt_version(),
-        input_tokens=outcome.usage.input_tokens if outcome else None,
-        output_tokens=outcome.usage.output_tokens if outcome else None,
-        cached_tokens=outcome.usage.cached_tokens if outcome else None,
-        cost_usd=round((outcome.cost_usd if outcome else 0.0) + router_cost, 6),
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cached_tokens=usage.cached_tokens,
+        cost_usd=round(spend.cost_usd, 6),
         latency_ms=round((time.monotonic() - started) * 1000),
         tool_calls=outcome.tool_calls if outcome else None,
         tool_trace=outcome.trace if outcome else None,
