@@ -14,8 +14,12 @@ plan before starting work. v2 is preserved at git tag `v2.0.0` and on `main`. Al
   Tools in `onboardflow/tools/code.py` (grep/glob/read_file, snapshot-bound). Prompts are versioned
   Markdown in `onboardflow/prompts/`; every message records `prompt_version`.
 - Conversations: `routers/threads.py` (owner cookie, server-side history + compaction, SSE answers,
-  cancellation on disconnect).
-- `infra/` — docker compose for Postgres + Qdrant (server mode).
+  cancellation on disconnect). Whose key: visitor's `X-OpenAI-Key` (per request, never stored or
+  logged) or the server key for the demo repo only, capped daily (`routers/demo.py`, `ratelimit.py`).
+- Disk: checkouts unused for `ingest.cleanup_after_days` are deleted by the worker
+  (`ingest/cleanup.py`) and re-downloaded on next use (status `expired` -> `queued`).
+- `infra/` — docker compose for Postgres (v3 has no vector DB; the `qdrant-v2` service exists only
+  to re-run the v2 baseline, `make up-baseline`).
 - `evals/` — eval harness (package `onboardflow_evals`, own uv project): `data/` (committed JSONL
   datasets), `runs/` (committed results), `reports/` (generated), `.cache/` (gitignored: LLM-call
   cache, raw downloads, the v2 baseline install).
@@ -34,7 +38,7 @@ plan before starting work. v2 is preserved at git tag `v2.0.0` and on `main`. Al
 ## Rules
 - **Config:** every tunable value goes in `onboardflow/settings.py` (typed, env-driven). No `os.getenv`,
   no magic constants. Secrets are `SecretStr`. Regenerate `.env.example` after changes.
-- **Async only:** no blocking I/O on the event loop (no sync DB/Qdrant clients, no `subprocess.run`,
+- **Async only:** no blocking I/O on the event loop (no sync DB clients, no `subprocess.run`,
   no `requests`). Use asyncpg/SQLAlchemy async, httpx, `asyncio.create_subprocess_exec`.
 - **Tool scope:** `repo_id` / `commit_sha` / `snapshot_id` are bound server-side and NEVER appear in
   an LLM-visible tool schema or prompt.
@@ -43,7 +47,7 @@ plan before starting work. v2 is preserved at git tag `v2.0.0` and on `main`. Al
 - **Evals gate changes:** any change to prompts, tools, retrieval or model config runs
   `make eval-quick` (from step 2) and reports the delta.
 - **Tests:** every feature ships with tests. Unit tests are hermetic (no network, no services);
-  anything needing Postgres/Qdrant is marked `@pytest.mark.integration`. Warnings are errors.
+  anything needing Postgres is marked `@pytest.mark.integration`. Warnings are errors.
 - **Typing:** mypy strict must pass; avoid `Any` and `type: ignore` (explain any that remain).
 
 ## Git

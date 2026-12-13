@@ -213,15 +213,30 @@ async def judge_suite(
 
 
 def _git_sha() -> str:
-    try:
-        return subprocess.run(
-            ["git", "rev-parse", "HEAD"],  # noqa: S607
+    """HEAD, plus "-dirty" when code differs from it (eval outputs themselves don't count), so
+    a run on uncommitted code is never attributed to the last commit."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(  # noqa: S603 (fixed git arguments, no user input)
+            ["git", *args],  # noqa: S607
             capture_output=True,
             text=True,
             check=True,
         ).stdout.strip()
+
+    try:
+        sha = git("rev-parse", "HEAD")
+        changed = git(
+            "status",
+            "--porcelain",
+            "--",
+            ":(top)",
+            ":(top,exclude)evals/runs",
+            ":(top,exclude)evals/reports",
+        )
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
+    return f"{sha}-dirty" if changed else sha
 
 
 def _hash_dir(path: Path) -> str:

@@ -17,8 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from onboardflow.db.models import Job, Repo, SnapshotFile
 from onboardflow.github import RepoInfo, RepoNotFoundError, RepoRef
-from onboardflow.ingest.pipeline import INGEST_JOB, IngestContext, mark_failed, run_ingest
+from onboardflow.ingest.cleanup import expire_unused
+from onboardflow.ingest.pipeline import (
+    INGEST_JOB,
+    IngestContext,
+    checkout_dir,
+    mark_failed,
+    run_ingest,
+)
 from onboardflow.main import create_app
+from onboardflow.ratelimit import RateLimiter
 from onboardflow.settings import Settings
 from onboardflow.worker import Registered, Worker
 from tests.gitrepo import commit, make_repo
@@ -272,3 +280,53 @@ async def test_a_specific_commit_can_be_pinned(env: Env, tmp_path: Path) -> None
         "/repos", json={"url": "https://github.com/acme/pinned", "commit": "not-a-sha"}
     )
     assert bad.status_code == 422
+
+
+async def test_unused_snapshots_are_cleaned_up_and_downloaded_again(
+    env: Env, tmp_path: Path
+) -> None:
+    _add_origin(env, tmp_path, "acme/old", {"a.py": "x = 1\n"})
+    _add_origin(env, tmp_path, "acme/fresh", {"b.py": "y = 2\n"})
+    old = (await env.client.post("/repos", json={"url": "https://github.com/acme/old"})).json()
+    fresh = (await env.client.post("/repos", json={"url": "https://github.com/acme/fresh"})).json()
+    await env.worker.run_once()
+    await env.worker.run_once()
+    settings = env.app.state.settings.ingest
+
+    async with env.sessions.begin() as session:  # `old` was last used ten days ago
+        await session.execute(
+            text("UPDATE snapshots SET last_used_at = now() - interval '10 days' WHERE id = :id"),
+            {"id": old["id"]},
+        )
+    async with env.sessions() as session:
+        repo_id = (await session.execute(select(Repo.id).where(Repo.name == "old"))).scalar_one()
+    old_dir = checkout_dir(settings.data_dir, repo_id, old["commit_sha"])
+    assert old_dir.is_dir()
+
+    expired = await expire_unused(env.sessions, settings)
+
+    assert [str(i) for i in expired] == [old["id"]]
+    assert not old_dir.exists()
+    assert (await env.client.get(f"/snapshots/{old['id']}")).json()["status"] == "expired"
+    assert (await env.client.get(f"/snapshots/{fresh['id']}")).json()["status"] == "ready"
+
+    # Adding the repo again downloads the same commit again; the snapshot id is unchanged.
+    again = await env.client.post("/repos", json={"url": "https://github.com/acme/old"})
+    assert again.status_code == 202
+    assert again.json()["id"] == old["id"]
+    assert again.json()["status"] == "queued"
+    await env.worker.run_once()
+    assert (await env.client.get(f"/snapshots/{old['id']}")).json()["status"] == "ready"
+    assert old_dir.is_dir()
+    assert await expire_unused(env.sessions, settings) == []  # just used: kept
+
+
+async def test_adding_repos_is_rate_limited_per_visitor(env: Env, tmp_path: Path) -> None:
+    _add_origin(env, tmp_path, "acme/busy", {"a.py": "x = 1\n"})
+    env.app.state.repo_limiter = RateLimiter(limit=2, window_s=3600)
+    url = {"url": "https://github.com/acme/busy"}
+    assert (await env.client.post("/repos", json=url)).status_code == 202
+    assert (await env.client.post("/repos", json=url)).status_code == 202
+    limited = await env.client.post("/repos", json=url)
+    assert limited.status_code == 429
+    assert "Retry-After" in limited.headers

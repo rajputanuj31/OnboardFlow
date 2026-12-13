@@ -27,4 +27,4 @@ def test_ready_against_compose_services() -> None:
     assert response.status_code == 200, response.json()
     checks = response.json()["checks"]
     assert checks["postgres"]["ok"] is True
-    assert checks["qdrant"]["ok"] is True
+    assert set(checks) == {"postgres"}

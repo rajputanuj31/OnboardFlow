@@ -10,7 +10,7 @@ COMPOSE  := docker compose -f infra/docker-compose.yml
 .DEFAULT_GOAL := help
 .PHONY: help install up up-baseline down logs dev worker migrate db-check lint format typecheck \
         test test-integration check env-example audit secrets-scan eval-prepare eval-estimate eval-run eval-judge \
-        eval-report eval-baseline eval-quick reproduce
+        eval-report eval-baseline eval-quick
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -19,10 +19,10 @@ install: ## Install backend and eval-harness dependencies (locked)
 	$(UV) sync --locked
 	$(UVE) sync --locked
 
-up: ## Start Postgres and Qdrant and wait until healthy
+up: ## Start Postgres and wait until healthy
 	$(COMPOSE) up -d --wait
 
-up-baseline: ## Start the separate Qdrant used by the v2 baseline
+up-baseline: ## Start the Qdrant used only by the v2 baseline
 	$(COMPOSE) --profile baseline up -d --wait qdrant-v2
 
 down: ## Stop services (data volumes are kept)
@@ -105,5 +105,3 @@ eval-baseline: up-baseline ## Step 2 baseline: no-context + v2, judged, reported
 eval-quick: ## Small cached subset (20 answer items) used as the PR gate
 	$(EVAL) quick $(ARGS)
 
-reproduce: ## Regenerate every README results table from cached runs (step 12)
-	@echo "reproduce: not implemented yet (build plan step 12)"; exit 1

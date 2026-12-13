@@ -7,6 +7,12 @@ ids cannot be probed.
 
 History is loaded from the database; the client never sends it (it cannot be spoofed).
 
+Whose OpenAI key: a visitor may send their own in the `X-OpenAI-Key` header; it is used for
+that request only (plus the history compaction it triggers) and is never stored or logged.
+Without one, the server's key answers questions about the demo repository only, within a
+per-visitor rate limit and a daily budget (see routers/demo.py). Each answer records who
+paid (`paid_by`).
+
 Streaming: the agent runs in its own task and pushes events to a queue that the SSE
 response drains. If the client disconnects, the task is cancelled at once (no further model
 calls are made or paid for) and the partial answer is saved with status `cancelled`.
@@ -19,13 +25,15 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import secrets
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from typing import Any
 
+import openai
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -37,7 +45,10 @@ from onboardflow.agent.history import compact, history_items
 from onboardflow.agent.llm import ChatModel
 from onboardflow.agent.loop import AgentOutcome
 from onboardflow.db.models import Message, MessageStatus, Repo, Snapshot, SnapshotStatus, Thread
+from onboardflow.ingest.cleanup import requeue, touch
 from onboardflow.ingest.pipeline import checkout_dir
+from onboardflow.ratelimit import RateLimiter, client_ip
+from onboardflow.routers.demo import SERVER, USER, is_demo_repo, server_spend_today
 from onboardflow.settings import Environment, Settings
 from onboardflow.tools.code import CodeTools
 
@@ -145,13 +156,18 @@ async def create_thread(body: CreateThreadIn, request: Request, response: Respon
         if row is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Snapshot not found.")
         snapshot, repo = row[0], row[1]
-        if snapshot.status != SnapshotStatus.READY:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Snapshot is not ready yet.")
-        token = request.cookies.get(OWNER_COOKIE) or secrets.token_urlsafe(32)
-        thread = Thread(snapshot_id=snapshot.id, owner_token_hash=_hash(token))
-        session.add(thread)
-        await session.flush()
-        await session.refresh(thread)
+        requeued = await requeue(session, snapshot.id, settings.worker.max_attempts)
+        if snapshot.status == SnapshotStatus.READY:
+            token = request.cookies.get(OWNER_COOKIE) or secrets.token_urlsafe(32)
+            thread = Thread(snapshot_id=snapshot.id, owner_token_hash=_hash(token))
+            session.add(thread)
+            await touch(session, snapshot.id)
+            await session.flush()
+            await session.refresh(thread)
+    if requeued:
+        raise HTTPException(status.HTTP_409_CONFLICT, REDOWNLOADING)
+    if snapshot.status != SnapshotStatus.READY:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Snapshot is not ready yet.")
     response.set_cookie(
         OWNER_COOKIE,
         token,
@@ -190,13 +206,13 @@ async def get_thread(thread_id: uuid.UUID, request: Request) -> ThreadDetailOut:
     return ThreadDetailOut(**_thread_out(thread, snapshot, repo).model_dump(), messages=out)
 
 
-@router.post("/threads/{thread_id}/messages", responses={404: {}, 409: {}, 413: {}, 503: {}})
+@router.post(
+    "/threads/{thread_id}/messages",
+    responses={400: {}, 403: {}, 404: {}, 409: {}, 413: {}, 429: {}, 503: {}},
+)
 async def ask(thread_id: uuid.UUID, body: AskIn, request: Request) -> StreamingResponse:
     settings: Settings = request.app.state.settings
     sessions: async_sessionmaker[AsyncSession] = request.app.state.sessions
-    model: ChatModel | None = request.app.state.chat_model
-    if model is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No model API key is configured.")
     question = body.content.strip()
     if len(question) > settings.agent.max_question_chars:
         raise HTTPException(
@@ -204,14 +220,27 @@ async def ask(thread_id: uuid.UUID, body: AskIn, request: Request) -> StreamingR
             f"Questions are limited to {settings.agent.max_question_chars} characters.",
         )
     thread, snapshot, repo = await _owned(sessions, thread_id, request)
+    model, paid_by = await _choose_model(request, settings, repo)
     root = checkout_dir(settings.ingest.data_dir, repo.id, snapshot.commit_sha)
-    if not await asyncio.to_thread(root.is_dir):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "Snapshot files are missing; add the repo again."
-        )
+    if snapshot.status != SnapshotStatus.READY or not await asyncio.to_thread(root.is_dir):
+        async with sessions.begin() as session:
+            requeued = await requeue(
+                session,
+                snapshot.id,
+                settings.worker.max_attempts,
+                from_statuses=(SnapshotStatus.EXPIRED, SnapshotStatus.READY),
+            )
+        if requeued:
+            detail = REDOWNLOADING
+        elif snapshot.status == SnapshotStatus.FAILED:
+            detail = "Downloading this repository failed; retry it and ask again."
+        else:
+            detail = "This repository is still being downloaded."
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
 
     recent = await _recent(sessions, thread, settings.agent.history_turns)
     async with sessions.begin() as session:
+        await touch(session, snapshot.id)
         session.add(
             Message(
                 thread_id=thread.id, role="user", content=question, status=MessageStatus.COMPLETE
@@ -228,10 +257,88 @@ async def ask(thread_id: uuid.UUID, body: AskIn, request: Request) -> StreamingR
         f"({snapshot.file_count} files)."
     )
     return StreamingResponse(
-        _stream(request, sessions, settings, model, tools, thread, question, recent, context),
+        _stream(
+            request, sessions, settings, model, paid_by, tools, thread, question, recent, context
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ── whose key pays ──
+
+KEY_HEADER = "X-OpenAI-Key"
+_KEY_RE = re.compile(r"sk-[A-Za-z0-9_\-]{20,300}")
+REDOWNLOADING = (
+    "This repository's files were cleaned up after a while unused and are being downloaded "
+    "again. Try again in a few seconds."
+)
+DEMO_LIMIT = "Demo limit reached, add your own key to keep asking."
+
+
+async def _choose_model(request: Request, settings: Settings, repo: Repo) -> tuple[ChatModel, str]:
+    """The visitor's key if they sent one; else the server's key, for the demo repo only."""
+    user_key = request.headers.get(KEY_HEADER, "").strip()
+    if user_key:
+        if not _KEY_RE.fullmatch(user_key):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "That does not look like an OpenAI API key (they start with sk-).",
+            )
+        factory: Callable[[str], ChatModel] = request.app.state.model_factory
+        return factory(user_key), USER
+    server: ChatModel | None = request.app.state.chat_model
+    if server is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "This server has no OpenAI key; add your own key to ask questions.",
+        )
+    if not is_demo_repo(settings, repo):
+        demo = settings.demo.repo.strip()
+        hint = f" Without a key you can try the demo repository, {demo}." if demo else ""
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"Questions about this repository need your own OpenAI key.{hint}",
+        )
+    if await server_spend_today(request.app.state.sessions) >= settings.demo.daily_budget_usd:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, DEMO_LIMIT)
+    limiter: RateLimiter = request.app.state.demo_limiter
+    retry_after = limiter.hit(client_ip(request))
+    if retry_after is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            DEMO_LIMIT,
+            headers={"Retry-After": str(round(retry_after))},
+        )
+    return server, SERVER
+
+
+def _public_error(exc: BaseException, paid_by: str) -> str:
+    """What the visitor sees. Provider messages are never passed through: they can echo
+    part of the key."""
+    if paid_by == USER:
+        if isinstance(exc, openai.AuthenticationError):
+            return "Your OpenAI key was rejected. Check it and try again."
+        if isinstance(exc, openai.RateLimitError):
+            if getattr(exc, "code", None) == "insufficient_quota":
+                return "Your OpenAI account has run out of credit."
+            return "OpenAI is rate limiting your key; try again in a moment."
+        if isinstance(exc, openai.PermissionDeniedError | openai.NotFoundError):
+            return "Your OpenAI key cannot use the model this app needs."
+    return f"Something went wrong while answering. Please try again. ({type(exc).__name__})"
+
+
+def _log_failure(what: str, thread_id: uuid.UUID, exc: BaseException) -> None:
+    if isinstance(exc, openai.APIError):  # type and status only: messages can echo the key
+        log.warning(
+            "%s failed for thread %s: %s (status %s)",
+            what,
+            thread_id,
+            type(exc).__name__,
+            getattr(exc, "status_code", None),
+        )
+    else:
+        log.error("%s failed for thread %s", what, thread_id, exc_info=exc)
 
 
 # ── streaming ──
@@ -246,6 +353,7 @@ async def _stream(
     sessions: async_sessionmaker[AsyncSession],
     settings: Settings,
     model: ChatModel,
+    paid_by: str,
     tools: CodeTools,
     thread: Thread,
     question: str,
@@ -302,7 +410,7 @@ async def _stream(
         outcome: AgentOutcome = state["outcome"]
         outcome_status = MessageStatus(outcome.status)
         message_id = await _save_answer(
-            sessions, settings, thread, outcome.answer, outcome_status, state, started
+            sessions, settings, thread, outcome.answer, outcome_status, paid_by, state, started
         )
         yield _sse(
             {
@@ -325,15 +433,9 @@ async def _stream(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        log.exception("answer failed for thread %s", thread.id)
+        _log_failure("answer", thread.id, exc)
         outcome_status = MessageStatus.ERROR
-        yield _sse(
-            {
-                "type": "error",
-                "message": "Something went wrong while answering. "
-                f"Please try again. ({type(exc).__name__})",
-            }
-        )
+        yield _sse({"type": "error", "message": _public_error(exc, paid_by)})
     finally:
         if not task.done():
             task.cancel()
@@ -348,6 +450,7 @@ async def _stream(
                     thread,
                     "".join(answer_parts),
                     outcome_status,
+                    paid_by,
                     result.get("state"),
                     started,
                 )
@@ -369,6 +472,7 @@ async def _save_answer(
     thread: Thread,
     content: str,
     message_status: MessageStatus,
+    paid_by: str,
     state: dict[str, Any] | None,
     started: float,
 ) -> uuid.UUID:
@@ -380,6 +484,7 @@ async def _save_answer(
         content=content,
         status=message_status,
         route=(state or {}).get("route"),
+        paid_by=paid_by,
         model=settings.agent.model,
         prompt_version=prompt_version(),
         input_tokens=outcome.usage.input_tokens if outcome else None,
@@ -454,5 +559,5 @@ async def _maybe_compact(
                 .where(Thread.id == thread_id)
                 .values(summary=summary, summarized_count=fold_until)
             )
-    except Exception:
-        log.warning("history compaction failed for thread %s", thread_id, exc_info=True)
+    except Exception as exc:
+        _log_failure("history compaction", thread_id, exc)

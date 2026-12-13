@@ -47,6 +47,7 @@ class SnapshotStatus(enum.StrEnum):
     SCANNING = "scanning"
     READY = "ready"
     FAILED = "failed"
+    EXPIRED = "expired"  # files deleted after a long time unused; re-downloaded on demand
 
 
 class JobStatus(enum.StrEnum):
@@ -93,6 +94,11 @@ class Snapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Bumped when the snapshot is added again, opened in a thread or asked about; unused
+    # snapshots have their files deleted (see ingest/cleanup.py).
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
 class Blob(Base):
@@ -163,7 +169,10 @@ class Thread(Base):
 
 class Message(Base):
     __tablename__ = "messages"
-    __table_args__ = (Index("ix_messages_thread_created", "thread_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_messages_thread_created", "thread_id", "created_at"),
+        Index("ix_messages_paid_by_created", "paid_by", "created_at"),  # daily demo spend
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     thread_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"))
@@ -173,6 +182,7 @@ class Message(Base):
         _enum(MessageStatus, "message_status"), default=MessageStatus.COMPLETE
     )
     route: Mapped[str | None] = mapped_column(String(16))
+    paid_by: Mapped[str | None] = mapped_column(String(8))  # server | user (whose OpenAI key)
     model: Mapped[str | None] = mapped_column(String(64))
     prompt_version: Mapped[str | None] = mapped_column(String(200))
     input_tokens: Mapped[int | None] = mapped_column(Integer)

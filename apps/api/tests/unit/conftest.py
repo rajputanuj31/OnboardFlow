@@ -10,7 +10,14 @@ from pydantic import SecretStr
 from onboardflow.settings import DatabaseSettings, Settings
 from tests.unit.constants import TEST_DB_URL
 
-_SETTINGS_ENV_PREFIXES = ("DATABASE__", "QDRANT__", "ENVIRONMENT", "LOG_LEVEL", "CORS_ORIGINS")
+_SETTINGS_ENV_PREFIXES = (
+    "DATABASE__",
+    "DEMO__",
+    "OPENAI_API_KEY",
+    "ENVIRONMENT",
+    "LOG_LEVEL",
+    "CORS_ORIGINS",
+)
 
 
 @pytest.fixture(autouse=True)

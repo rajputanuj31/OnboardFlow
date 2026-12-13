@@ -2,7 +2,7 @@
 
 Every tunable value (URLs, model names, budgets, chunk sizes, k values, limits) lives
 here, grouped by area, and is read from environment variables. Nested groups use a
-double-underscore delimiter, e.g. ``DATABASE__URL`` or ``QDRANT__TIMEOUT_S``.
+double-underscore delimiter, e.g. ``DATABASE__URL`` or ``DEMO__DAILY_BUDGET_USD``.
 
 Rules:
 - Add new knobs here, never as module-level constants or ad-hoc ``os.getenv`` calls.
@@ -54,23 +54,6 @@ class DatabaseSettings(BaseModel):
         return value
 
 
-class QdrantSettings(BaseModel):
-    # AnyHttpUrl on purpose: Qdrant runs in server mode only. v2's embedded mode (a local
-    # path or ":memory:") caused a file-lock clash between processes, so it is rejected.
-    url: AnyHttpUrl = Field(
-        default=AnyHttpUrl("http://localhost:6333"),
-        description="Qdrant server URL (server mode only; local paths are rejected).",
-    )
-    api_key: SecretStr | None = Field(default=None, description="Qdrant API key, if enabled.")
-    timeout_s: float = Field(default=3.0, gt=0, description="Request timeout in seconds.")
-
-    @field_validator("api_key", mode="before")
-    @classmethod
-    def _blank_means_unset(cls, value: object) -> object:
-        # `QDRANT__API_KEY=` copied from .env.example must mean "no key", not an empty key.
-        return None if value == "" else value
-
-
 class GitHubSettings(BaseModel):
     api_url: AnyHttpUrl = Field(
         default=AnyHttpUrl("https://api.github.com"), description="GitHub REST API base URL."
@@ -105,11 +88,39 @@ class IngestSettings(BaseModel):
     max_indexed_file_kb: int = Field(
         default=1024, gt=0, description="Larger files are kept for grep but not indexed."
     )
+    repo_adds_per_hour: int = Field(
+        default=30, ge=1, description="POST /repos calls allowed per visitor (IP) per hour."
+    )
+    cleanup_after_days: float = Field(
+        default=7.0,
+        gt=0,
+        description="Delete a snapshot's files after this long unused (re-downloaded on demand).",
+    )
+    cleanup_interval_s: float = Field(
+        default=3600.0, gt=0, description="How often a worker looks for unused snapshots."
+    )
 
     @field_validator("data_dir")
     @classmethod
     def _relative_to_repo_root(cls, value: Path) -> Path:
         return value if value.is_absolute() else REPO_ROOT / value
+
+
+class DemoSettings(BaseModel):
+    """The server's own OpenAI key answers questions about one demo repository only, within a
+    daily budget. Every other repository needs the visitor's own key (sent per request,
+    never stored)."""
+
+    repo: str = Field(
+        default="psf/requests",
+        description="owner/name answered with the server key. Empty: no demo, keys required.",
+    )
+    daily_budget_usd: float = Field(
+        default=2.0, ge=0, description="Server-key spend per UTC day before the demo pauses."
+    )
+    questions_per_hour: int = Field(
+        default=20, ge=1, description="Server-key questions allowed per visitor (IP) per hour."
+    )
 
 
 class WorkerSettings(BaseModel):
@@ -169,12 +180,12 @@ class Settings(BaseSettings):
         default=None, description="OpenAI API key, server side (the standard OPENAI_API_KEY)."
     )
     database: DatabaseSettings
-    qdrant: QdrantSettings = QdrantSettings()
     github: GitHubSettings = GitHubSettings()
     ingest: IngestSettings = IngestSettings()
     worker: WorkerSettings = WorkerSettings()
     openai: OpenAISettings = OpenAISettings()
     agent: AgentSettings = AgentSettings()
+    demo: DemoSettings = DemoSettings()
 
     @field_validator("openai_api_key", mode="before")
     @classmethod

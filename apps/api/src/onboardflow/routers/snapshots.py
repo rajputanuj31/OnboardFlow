@@ -16,17 +16,16 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from onboardflow.db.models import Repo, Snapshot, SnapshotStatus
-from onboardflow.ingest.pipeline import INGEST_JOB
-from onboardflow.jobs import new_job
+from onboardflow.ingest.cleanup import requeue
 from onboardflow.settings import Settings
 
 router = APIRouter(tags=["snapshots"])
 
-TERMINAL = {SnapshotStatus.READY, SnapshotStatus.FAILED}
+TERMINAL = {SnapshotStatus.READY, SnapshotStatus.FAILED, SnapshotStatus.EXPIRED}
 POLL_S = 0.5
 HEARTBEAT_S = 15.0
 
@@ -126,26 +125,19 @@ async def snapshot_events(snapshot_id: uuid.UUID, request: Request) -> Streaming
 async def retry_snapshot(snapshot_id: uuid.UUID, request: Request) -> SnapshotOut:
     settings: Settings = request.app.state.settings
     async with request.app.state.sessions.begin() as session:
-        result = await session.execute(
-            update(Snapshot)
-            .where(Snapshot.id == snapshot_id, Snapshot.status == SnapshotStatus.FAILED)
-            .values(
-                status=SnapshotStatus.QUEUED,
-                error=None,
-                progress_done=0,
-                progress_total=0,
-                finished_at=None,
-            )
-            .returning(Snapshot.id)
+        retried = await requeue(
+            session,
+            snapshot_id,
+            settings.worker.max_attempts,
+            from_statuses=(SnapshotStatus.FAILED, SnapshotStatus.EXPIRED),
         )
-        if result.scalar_one_or_none() is None:
+        if not retried:
             exists = await session.get(Snapshot, snapshot_id)
             if exists is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Snapshot not found.")
-            raise HTTPException(status.HTTP_409_CONFLICT, "Only failed snapshots can be retried.")
-        session.add(
-            new_job(INGEST_JOB, {"snapshot_id": str(snapshot_id)}, settings.worker.max_attempts)
-        )
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Only failed or expired snapshots can be retried."
+            )
     snapshot = await load_snapshot(request.app.state.sessions, snapshot_id)
     if snapshot is None:  # deleted between the update and this read
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Snapshot not found.")

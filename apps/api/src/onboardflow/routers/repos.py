@@ -3,6 +3,8 @@
 POST /repos {url}
   - 200 with the snapshot if that commit is already indexed (free, instant),
   - 202 with a queued snapshot otherwise; follow progress at /snapshots/{id}/events.
+    A snapshot whose files were cleaned up after a long time unused is re-downloaded.
+  - 429 when a visitor adds repos faster than `ingest.repo_adds_per_hour`.
 Exactly one snapshot and one ingest job exist per (repo, commit), even under concurrent
 requests: the snapshot insert and the job insert happen in one transaction, guarded by the
 UNIQUE (repo_id, commit_sha) constraint.
@@ -26,8 +28,10 @@ from onboardflow.github import (
     RepoNotFoundError,
     parse_repo_url,
 )
+from onboardflow.ingest.cleanup import requeue, touch
 from onboardflow.ingest.pipeline import INGEST_JOB
 from onboardflow.jobs import new_job
+from onboardflow.ratelimit import RateLimiter, client_ip
 from onboardflow.routers.snapshots import SnapshotOut, snapshot_out
 from onboardflow.settings import Settings
 
@@ -46,11 +50,19 @@ class AddRepoIn(BaseModel):
 @router.post(
     "/repos",
     status_code=status.HTTP_202_ACCEPTED,
-    responses={200: {"model": SnapshotOut}, 400: {}, 404: {}, 413: {}, 502: {}, 503: {}},
+    responses={200: {"model": SnapshotOut}, 400: {}, 404: {}, 413: {}, 429: {}, 502: {}, 503: {}},
 )
 async def add_repo(body: AddRepoIn, request: Request, response: Response) -> SnapshotOut:
     settings: Settings = request.app.state.settings
     github: GitHubClient = request.app.state.github
+    limiter: RateLimiter = request.app.state.repo_limiter
+    retry_after = limiter.hit(client_ip(request))
+    if retry_after is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many repositories added; try again later.",
+            headers={"Retry-After": str(round(retry_after))},
+        )
     try:
         info = await github.repo_info(parse_repo_url(body.url), body.commit)
     except InvalidRepoURLError as exc:
@@ -116,11 +128,21 @@ async def add_repo(body: AddRepoIn, request: Request, response: Response) -> Sna
                     INGEST_JOB, {"snapshot_id": str(new_snapshot_id)}, settings.worker.max_attempts
                 )
             )
+        else:
+            existing_id = (
+                await session.execute(
+                    select(Snapshot.id).where(
+                        Snapshot.repo_id == repo_id, Snapshot.commit_sha == info.head_sha
+                    )
+                )
+            ).scalar_one()
+            await touch(session, existing_id)
+            await requeue(session, existing_id, settings.worker.max_attempts)
         snapshot = (
             await session.execute(
-                select(Snapshot).where(
-                    Snapshot.repo_id == repo_id, Snapshot.commit_sha == info.head_sha
-                )
+                select(Snapshot)
+                .where(Snapshot.repo_id == repo_id, Snapshot.commit_sha == info.head_sha)
+                .execution_options(populate_existing=True)
             )
         ).scalar_one()
 

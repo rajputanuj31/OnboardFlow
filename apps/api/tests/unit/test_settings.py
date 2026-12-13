@@ -18,7 +18,7 @@ def test_missing_database_url_fails_loudly() -> None:
 def test_reads_nested_values_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE__URL", TEST_DB_URL)
     monkeypatch.setenv("DATABASE__POOL_SIZE", "7")
-    monkeypatch.setenv("QDRANT__URL", "http://qdrant.internal:6333")
+    monkeypatch.setenv("DEMO__REPO", "pallets/flask")
     monkeypatch.setenv("ENVIRONMENT", "staging")
     monkeypatch.setenv("CORS_ORIGINS", '["https://a.example", "https://b.example"]')
 
@@ -26,7 +26,7 @@ def test_reads_nested_values_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert settings.database.url.get_secret_value() == TEST_DB_URL
     assert settings.database.pool_size == 7
-    assert str(settings.qdrant.url) == "http://qdrant.internal:6333/"
+    assert settings.demo.repo == "pallets/flask"
     assert settings.environment is Environment.STAGING
     assert settings.cors_origins == ["https://a.example", "https://b.example"]
 
@@ -37,24 +37,15 @@ def test_rejects_sync_postgres_driver(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings(_env_file=None)
 
 
-@pytest.mark.parametrize("value", [":memory:", "./.cache/qdrant_data", "/var/qdrant"])
-def test_rejects_embedded_qdrant(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    """v2's embedded mode caused a cross-process lock clash; v3 is server mode only."""
-    monkeypatch.setenv("DATABASE__URL", TEST_DB_URL)
-    monkeypatch.setenv("QDRANT__URL", value)
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)
-
-
 def test_public_config_masks_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE__URL", TEST_DB_URL)
-    monkeypatch.setenv("QDRANT__API_KEY", "qdrant-secret-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-server-secret-key")
     settings = Settings(_env_file=None)
 
     dumped = json.dumps(settings.public_config())
 
     assert "s3cret-pw" not in dumped
-    assert "qdrant-secret-key" not in dumped
+    assert "sk-server-secret-key" not in dumped
     assert "s3cret-pw" not in repr(settings)
 
 
@@ -67,4 +58,4 @@ def test_env_example_matches_settings_schema() -> None:
 def test_env_example_lists_every_required_key() -> None:
     rendered = render_env_example()
     assert "DATABASE__URL=\n" in rendered
-    assert "QDRANT__URL=http://localhost:6333/" in rendered
+    assert "DEMO__DAILY_BUDGET_USD=2.0" in rendered

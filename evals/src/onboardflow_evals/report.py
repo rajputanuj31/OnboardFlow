@@ -278,7 +278,7 @@ class Report:
                 f"{k}={v}" for k, v in cfg.items() if k not in ("git_sha", "recorded_at")
             )
             sha = str(cfg.get("git_sha", "?"))
-            sha = sha[:7] if len(sha) == 40 else sha  # keep markers such as "-dirty"
+            sha = sha[:7] + sha[40:] if len(sha) >= 40 else sha  # keep markers such as "-dirty"
             settings_rows.append([f"System `{system}`", f"{details} (code `{sha}`)"])
         settings_rows += [
             ["Judge model", f"`{meta.get('judge_model', '?')}`"],

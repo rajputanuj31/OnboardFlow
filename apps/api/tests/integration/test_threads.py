@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import httpx2  # the HTTP client the openai SDK is built on
+import openai
 import pytest
 import uvicorn
 from fastapi import FastAPI
@@ -19,11 +21,12 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from onboardflow.agent.router import RouteDecision
-from onboardflow.db.models import Message, Repo, Snapshot, SnapshotStatus, Thread
+from onboardflow.db.models import Job, Message, Repo, Snapshot, SnapshotStatus, Thread
 from onboardflow.ingest.pipeline import checkout_dir
 from onboardflow.main import create_app
-from onboardflow.routers.threads import OWNER_COOKIE
-from onboardflow.settings import Settings
+from onboardflow.ratelimit import RateLimiter
+from onboardflow.routers.threads import DEMO_LIMIT, KEY_HEADER, OWNER_COOKIE, REDOWNLOADING
+from onboardflow.settings import DemoSettings, Settings
 from tests.fakes import ScriptedModel, answer, call, tools
 
 pytestmark = pytest.mark.integration
@@ -65,7 +68,8 @@ def _free_port() -> int:
 
 @pytest.fixture
 async def live(settings: Settings) -> AsyncIterator[Live]:
-    app = create_app(settings)
+    # The test repo is the demo repo, so the server's (scripted) model answers without a key.
+    app = create_app(settings.model_copy(update={"demo": DemoSettings(repo="acme/widgets")}))
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     serving = asyncio.create_task(server.serve())
@@ -113,11 +117,18 @@ async def _new_thread(client: httpx.AsyncClient, live: Live) -> str:
 
 
 async def _ask(
-    client: httpx.AsyncClient, thread_id: str, question: str, **extra: Any
+    client: httpx.AsyncClient,
+    thread_id: str,
+    question: str,
+    headers: dict[str, str] | None = None,
+    **extra: Any,
 ) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     async with client.stream(
-        "POST", f"/threads/{thread_id}/messages", json={"content": question, **extra}
+        "POST",
+        f"/threads/{thread_id}/messages",
+        json={"content": question, **extra},
+        headers=headers,
     ) as response:
         assert response.status_code == 200
         async for line in response.aiter_lines():
@@ -284,3 +295,139 @@ async def test_questions_need_a_ready_snapshot_and_a_size_limit(live: Live) -> N
             f"/threads/{thread_id}/messages", json={"content": "x" * 13_000}
         )
         assert too_long.status_code == 413
+
+
+USER_KEY = "sk-test-" + "k" * 40
+
+
+def _not_the_demo(live: Live) -> None:
+    settings = live.app.state.settings
+    live.app.state.settings = settings.model_copy(
+        update={"demo": DemoSettings(repo="psf/requests")}
+    )
+
+
+async def test_own_key_answers_any_repo_and_is_never_stored(live: Live) -> None:
+    _not_the_demo(live)
+    live.app.state.chat_model = None  # no server key at all
+    keys: list[str] = []
+
+    def factory(key: str) -> ScriptedModel:
+        keys.append(key)
+        return ScriptedModel([answer("spin returns 42.")])
+
+    live.app.state.model_factory = factory
+    async with _client(live) as client:
+        thread_id = await _new_thread(client, live)
+        events = await _ask(
+            client, thread_id, "What does spin return?", headers={KEY_HEADER: USER_KEY}
+        )
+
+    assert keys == [USER_KEY]
+    assert events[-1]["type"] == "done"
+    async with live.sessions() as session:
+        paid = (
+            await session.execute(select(Message.paid_by).where(Message.role == "assistant"))
+        ).scalar_one()
+        rows = await session.execute(
+            text(
+                "SELECT row_to_json(m)::text FROM messages m "
+                "UNION ALL SELECT row_to_json(t)::text FROM threads t"
+            )
+        )
+        dump = list(rows.scalars())
+    assert paid == "user"
+    assert not any(USER_KEY in row for row in dump)
+
+
+async def test_without_a_key_only_the_demo_repo_is_answered(live: Live) -> None:
+    live.app.state.chat_model = ScriptedModel([answer("ok")])
+    async with _client(live) as client:
+        thread_id = await _new_thread(client, live)
+        url = f"/threads/{thread_id}/messages"
+        bad_key = await client.post(url, json={"content": "hi"}, headers={KEY_HEADER: "hello"})
+        assert bad_key.status_code == 400
+
+        _not_the_demo(live)
+        other_repo = await client.post(url, json={"content": "hi"})
+        assert other_repo.status_code == 403
+        assert "own OpenAI key" in other_repo.json()["detail"]
+        assert "psf/requests" in other_repo.json()["detail"]
+
+
+async def test_demo_stops_at_the_daily_budget_and_the_visitor_limit(live: Live) -> None:
+    live.app.state.chat_model = ScriptedModel([answer("ok")])
+    async with _client(live) as client:
+        thread_id = await _new_thread(client, live)
+        assert (await client.get("/demo")).json() == {"repo": "acme/widgets", "available": True}
+
+        async with live.sessions.begin() as session:  # today's server spend hits the cap
+            session.add(
+                Message(
+                    thread_id=uuid.UUID(thread_id),
+                    role="assistant",
+                    content="earlier",
+                    paid_by="server",
+                    cost_usd=live.app.state.settings.demo.daily_budget_usd,
+                )
+            )
+        capped = await client.post(f"/threads/{thread_id}/messages", json={"content": "hi"})
+        assert capped.status_code == 429
+        assert capped.json()["detail"] == DEMO_LIMIT
+        assert (await client.get("/demo")).json()["available"] is False
+        # A visitor's own key is not limited by the demo budget.
+        live.app.state.model_factory = lambda key: ScriptedModel([answer("ok")])
+        events = await _ask(client, thread_id, "hi", headers={KEY_HEADER: USER_KEY})
+        assert events[-1]["type"] == "done"
+
+        async with live.sessions.begin() as session:
+            await session.execute(text("DELETE FROM messages WHERE content = 'earlier'"))
+        live.app.state.demo_limiter = RateLimiter(limit=1, window_s=3600)
+        await _ask(client, thread_id, "first")
+        second = await client.post(f"/threads/{thread_id}/messages", json={"content": "second"})
+        assert second.status_code == 429
+        assert second.json()["detail"] == DEMO_LIMIT
+        assert int(second.headers["retry-after"]) > 0
+
+
+async def test_a_rejected_key_gives_a_clear_error_without_echoing_it(live: Live) -> None:
+    def rejected(_items: list[dict[str, Any]]) -> Any:
+        request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+        raise openai.AuthenticationError(
+            f"Incorrect API key provided: {USER_KEY}",
+            response=httpx2.Response(401, request=request),
+            body=None,
+        )
+
+    live.app.state.model_factory = lambda key: ScriptedModel([rejected])
+    async with _client(live) as client:
+        thread_id = await _new_thread(client, live)
+        events = await _ask(client, thread_id, "hi", headers={KEY_HEADER: USER_KEY})
+
+    error = events[-1]
+    assert error["type"] == "error"
+    assert error["message"] == "Your OpenAI key was rejected. Check it and try again."
+    assert USER_KEY not in json.dumps(events)
+
+
+async def test_expired_snapshot_is_downloaded_again_on_use(live: Live) -> None:
+    live.app.state.chat_model = ScriptedModel([answer("ok")])
+    async with _client(live) as client:
+        thread_id = await _new_thread(client, live)
+        async with live.sessions.begin() as session:
+            await session.execute(
+                text("UPDATE snapshots SET status = 'expired' WHERE id = :id"),
+                {"id": live.snapshot_id},
+            )
+        asked = await client.post(f"/threads/{thread_id}/messages", json={"content": "hi"})
+        assert asked.status_code == 409
+        assert asked.json()["detail"] == REDOWNLOADING
+        again = await client.post(f"/threads/{thread_id}/messages", json={"content": "hi"})
+        assert again.status_code == 409  # queued once, not twice
+
+    async with live.sessions() as session:
+        snapshot = await session.get(Snapshot, live.snapshot_id)
+        jobs = (await session.execute(select(Job))).scalars().all()
+    assert snapshot is not None
+    assert snapshot.status == SnapshotStatus.QUEUED
+    assert len(jobs) == 1
