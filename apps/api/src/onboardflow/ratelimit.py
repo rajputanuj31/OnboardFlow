@@ -7,6 +7,8 @@ which is acceptable for abuse protection; the daily demo budget is enforced in P
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import time
 from collections import deque
 from collections.abc import Callable
@@ -43,7 +45,29 @@ class RateLimiter:
             del self._hits[key]
 
 
+# Set by the web app's proxy (apps/web/src/proxy.ts). The address is trusted only alongside the
+# shared secret: the API is reachable directly, and anyone can send an address header.
+PROXY_SECRET_HEADER = "X-OnboardFlow-Proxy-Secret"  # noqa: S105 - a header name, not a secret
+CLIENT_IP_HEADER = "X-OnboardFlow-Client-IP"
+
+
 def client_ip(request: Request) -> str:
-    """The visitor's address. Behind a reverse proxy, run uvicorn with --proxy-headers (and
-    --forwarded-allow-ips) so this is the real client, not the proxy."""
-    return request.client.host if request.client else "unknown"
+    """The visitor's address, for per-visitor limits.
+
+    Requests through the web app all come from the web server, so it forwards the visitor's
+    address with a shared secret. Anything else is limited by its own connection address
+    (behind a reverse proxy on the API host, run uvicorn with --proxy-headers so that is the
+    real client).
+    """
+    own = request.client.host if request.client else "unknown"
+    secret = request.app.state.settings.proxy_secret
+    sent = request.headers.get(PROXY_SECRET_HEADER)
+    if secret is None or sent is None:
+        return own
+    if not hmac.compare_digest(sent.encode(), secret.get_secret_value().encode()):
+        return own
+    claimed = request.headers.get(CLIENT_IP_HEADER, "").strip()
+    try:
+        return str(ipaddress.ip_address(claimed))
+    except ValueError:
+        return own

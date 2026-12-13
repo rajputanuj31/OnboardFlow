@@ -179,6 +179,13 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = Field(
         default=None, description="OpenAI API key, server side (the standard OPENAI_API_KEY)."
     )
+    proxy_secret: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Shared with the web app (its API_PROXY_SECRET). Only requests carrying it may say "
+            "which visitor they are for; others are limited by their own address."
+        ),
+    )
     database: DatabaseSettings
     github: GitHubSettings = GitHubSettings()
     ingest: IngestSettings = IngestSettings()
@@ -187,7 +194,7 @@ class Settings(BaseSettings):
     agent: AgentSettings = AgentSettings()
     demo: DemoSettings = DemoSettings()
 
-    @field_validator("openai_api_key", mode="before")
+    @field_validator("openai_api_key", "proxy_secret", mode="before")
     @classmethod
     def _blank_key_means_unset(cls, value: object) -> object:
         return None if value == "" else value

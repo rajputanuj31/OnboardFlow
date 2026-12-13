@@ -10,7 +10,8 @@ plan before starting work. v2 is preserved at git tag `v2.0.0` and on `main`. Al
   Postgres (`onboardflow/jobs.py`).
 - `apps/web/` — Next.js 16 app (read `apps/web/AGENTS.md`: this Next version has breaking changes).
   The browser calls `/api/*`, rewritten to `API_URL` (`next.config.ts`), so the owner cookie is
-  first-party. API types are generated (`make web-types` after any API change; a test fails on
+  first-party. `src/proxy.ts` forwards the visitor's address with `API_PROXY_SECRET` (the
+  API's `PROXY_SECRET`); the API trusts that address only with the secret (`ratelimit.client_ip`). API types are generated (`make web-types` after any API change; a test fails on
   drift). Server is the source of truth; localStorage holds only the visitor's own key. Web tests
   are vitest unit tests; check the UI by hand with Claude in Chrome (no Playwright).
 - Migrations: Alembic in `apps/api/migrations` (`make migrate`; `make db-check` fails on drift).
