@@ -121,6 +121,33 @@ class WorkerSettings(BaseModel):
     retry_backoff_s: float = Field(default=5.0, ge=0, description="Base retry delay (doubles).")
 
 
+class OpenAISettings(BaseModel):
+    timeout_s: float = Field(default=120.0, gt=0, description="Per-request timeout.")
+
+
+class AgentSettings(BaseModel):
+    model: str = Field(default="gpt-6.1-terra", description="Model that answers questions.")
+    effort: str = Field(default="medium", description="Reasoning effort: low|medium|high.")
+    router_model: str = Field(default="gpt-6-luna", description="Small model that routes.")
+    summary_model: str = Field(default="gpt-6-luna", description="Model that compacts history.")
+    max_tool_calls: int = Field(default=12, ge=1, description="Tool calls per question.")
+    max_turns: int = Field(default=10, ge=1, description="Model turns per question.")
+    max_total_tokens: int = Field(
+        default=150_000, gt=0, description="Input+output tokens per question before stopping."
+    )
+    max_output_tokens: int = Field(default=6000, gt=0, description="Output tokens per turn.")
+    timeout_s: float = Field(default=120.0, gt=0, description="Wall-clock limit per question.")
+    tool_output_max_chars: int = Field(
+        default=8000, gt=0, description="Tool results longer than this are truncated."
+    )
+    history_turns: int = Field(
+        default=6, ge=0, description="Recent messages kept verbatim; older ones are summarised."
+    )
+    max_question_chars: int = Field(
+        default=12_000, gt=0, description="Longest accepted question (users paste stack traces)."
+    )
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
@@ -138,11 +165,21 @@ class Settings(BaseSettings):
         default=["http://localhost:3000"],
         description='Allowed browser origins, as a JSON list: ["https://app.example.com"]',
     )
+    openai_api_key: SecretStr | None = Field(
+        default=None, description="OpenAI API key, server side (the standard OPENAI_API_KEY)."
+    )
     database: DatabaseSettings
     qdrant: QdrantSettings = QdrantSettings()
     github: GitHubSettings = GitHubSettings()
     ingest: IngestSettings = IngestSettings()
     worker: WorkerSettings = WorkerSettings()
+    openai: OpenAISettings = OpenAISettings()
+    agent: AgentSettings = AgentSettings()
+
+    @field_validator("openai_api_key", mode="before")
+    @classmethod
+    def _blank_key_means_unset(cls, value: object) -> object:
+        return None if value == "" else value
 
     def public_config(self) -> dict[str, Any]:
         """Config safe to log or store with an eval run: secrets are masked."""

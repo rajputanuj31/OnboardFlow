@@ -14,9 +14,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from onboardflow import __version__
+from onboardflow.agent.llm import OpenAIChatModel
 from onboardflow.db.session import make_engine, make_sessionmaker
 from onboardflow.github import GitHubClient
-from onboardflow.routers import health, repos, snapshots
+from onboardflow.routers import health, repos, snapshots, threads
 from onboardflow.settings import Settings, get_settings
 
 
@@ -35,6 +36,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessions = make_sessionmaker(engine)
         app.state.http = http
         app.state.github = GitHubClient(http, settings.github)
+        key = settings.openai_api_key
+        app.state.chat_model = (
+            OpenAIChatModel(key.get_secret_value(), settings.openai.timeout_s) if key else None
+        )
         try:
             yield
         finally:
@@ -52,4 +57,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(repos.router)
     app.include_router(snapshots.router)
+    app.include_router(threads.router)
     return app

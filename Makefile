@@ -71,9 +71,13 @@ check: lint typecheck test ## Everything CI runs on the backend, except integrat
 env-example: ## Regenerate .env.example from the settings schema
 	$(UV) run python -m onboardflow.settings > .env.example
 
+# orjson (via langgraph/langsmith, not called by our code) has advisories with no fixed release
+# yet. Drop these once a fix ships: `uv lock --upgrade-package orjson`.
+AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406
+
 audit: ## Scan locked dependencies for known vulnerabilities
 	$(UV) export --frozen --no-dev --no-emit-project --format requirements-txt -o /tmp/onboardflow-requirements.txt
-	uvx pip-audit --strict --disable-pip --require-hashes -r /tmp/onboardflow-requirements.txt
+	uvx pip-audit --strict --disable-pip --require-hashes $(addprefix --ignore-vuln ,$(AUDIT_IGNORE)) -r /tmp/onboardflow-requirements.txt
 	$(UVE) export --frozen --no-dev --no-emit-project --format requirements-txt -o /tmp/onboardflow-evals-requirements.txt
 	uvx pip-audit --strict --disable-pip --require-hashes -r /tmp/onboardflow-evals-requirements.txt
 

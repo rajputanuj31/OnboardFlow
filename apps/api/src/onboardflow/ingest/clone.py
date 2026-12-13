@@ -43,11 +43,15 @@ def _git_env(allow_protocols: str) -> dict[str, str]:
 
 
 _SAFE_CONFIG = (
-    "-c", "core.hooksPath=/dev/null",
-    "-c", "core.symlinks=false",
-    "-c", "transfer.fsckObjects=true",
-    "-c", "fetch.recurseSubmodules=false",
-)  # fmt: skip
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.symlinks=false",
+    "-c",
+    "transfer.fsckObjects=true",
+    "-c",
+    "fetch.recurseSubmodules=false",
+)
 
 
 async def _git(*args: str, cwd: Path, env: dict[str, str], timeout_s: float) -> str:
@@ -89,10 +93,18 @@ async def fetch_commit(
     try:
         await _git("init", "-q", str(work), cwd=dest.parent, env=env, timeout_s=30)
         await _git(
-            "fetch", "--depth", "1", "--no-tags", "--no-recurse-submodules", "-q",
-            remote_url, commit_sha,
-            cwd=work, env=env, timeout_s=timeout_s,
-        )  # fmt: skip
+            "fetch",
+            "--depth",
+            "1",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "-q",
+            remote_url,
+            commit_sha,
+            cwd=work,
+            env=env,
+            timeout_s=timeout_s,
+        )
         await _git("checkout", "-q", "--detach", "FETCH_HEAD", cwd=work, env=env, timeout_s=60)
         head = await _git("rev-parse", "HEAD", cwd=work, env=env, timeout_s=10)
         if head != commit_sha:

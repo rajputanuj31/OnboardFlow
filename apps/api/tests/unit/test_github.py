@@ -115,3 +115,14 @@ async def test_token_header_only_when_configured() -> None:
     with_token = _api(PUBLIC)
     await _client(with_token, token="t0k").repo_info(RepoRef("o", "r"))
     assert with_token.seen[0].headers["authorization"] == "Bearer t0k"  # type: ignore[attr-defined]
+
+
+async def test_rate_limit_is_reported_with_retry_time() -> None:
+    from onboardflow.github import GitHubRateLimitedError
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, headers={"x-ratelimit-remaining": "0", "retry-after": "42"})
+
+    with pytest.raises(GitHubRateLimitedError) as exc_info:
+        await _client(httpx.MockTransport(handler)).repo_info(RepoRef("o", "r"))
+    assert exc_info.value.retry_after_s == 42

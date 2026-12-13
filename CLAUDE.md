@@ -9,6 +9,12 @@ plan before starting work. v2 is preserved at git tag `v2.0.0` and on `main`. Al
 - Background worker: `onboardflow.worker` in the same package (`make worker`); jobs live in
   Postgres (`onboardflow/jobs.py`). `apps/web/` (step 8) — added later.
 - Migrations: Alembic in `apps/api/migrations` (`make migrate`; `make db-check` fails on drift).
+- Agent: `onboardflow/agent/` (LangGraph `route -> qa|reply`; the tool loop in `loop.py` talks to the
+  model through the `ChatModel` protocol in `llm.py`, so tests use `tests/fakes.py:ScriptedModel`).
+  Tools in `onboardflow/tools/code.py` (grep/glob/read_file, snapshot-bound). Prompts are versioned
+  Markdown in `onboardflow/prompts/`; every message records `prompt_version`.
+- Conversations: `routers/threads.py` (owner cookie, server-side history + compaction, SSE answers,
+  cancellation on disconnect).
 - `infra/` — docker compose for Postgres + Qdrant (server mode).
 - `evals/` — eval harness (package `onboardflow_evals`, own uv project): `data/` (committed JSONL
   datasets), `runs/` (committed results), `reports/` (generated), `.cache/` (gitignored: LLM-call

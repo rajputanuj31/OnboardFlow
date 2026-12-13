@@ -1,0 +1,11 @@
+{
+  "judge": 1.787858,
+  "no-context": 0.830951,
+  "v2": 1.125521,
+  "v2-ingest:deepseek-ai/DeepInfer": 0.002039,
+  "v2-ingest:google-research/harness2": 0.001739,
+  "v2-ingest:pallets/flask": 0.001815,
+  "v2-ingest:psf/requests": 0.001582,
+  "v2-ingest:rajputanuj31/OnboardFlow": 0.001687,
+  "v3": 5.828257
+}

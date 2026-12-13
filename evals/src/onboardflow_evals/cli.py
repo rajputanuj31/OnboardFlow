@@ -28,8 +28,9 @@ from onboardflow_evals.settings import REPO_ROOT, EvalSettings, get_settings
 from onboardflow_evals.systems.base import System
 from onboardflow_evals.systems.no_context import NoContextSystem
 from onboardflow_evals.systems.v2 import V2System, prepare_v2
+from onboardflow_evals.systems.v3 import V3System
 
-SYSTEMS = ("no-context", "v2")
+SYSTEMS = ("no-context", "v2", "v3")
 
 
 def _secret(value: object) -> str | None:
@@ -85,6 +86,16 @@ async def _open_system(
         )
         _require(_secret(key), f"{settings.answerer_provider.upper()}_API_KEY")
         return _no_context(settings, llm)
+    if name == "v3":
+        _require(_secret(settings.openai_api_key), "OPENAI_API_KEY")
+        v3 = V3System(
+            REPO_ROOT / "apps" / "api",
+            settings.v3_port,
+            settings.v3_concurrency,
+            settings.cache_dir / "logs",
+            github_token=_secret(settings.github_token),
+        )
+        return await stack.enter_async_context(v3)
     root = await prepare_v2(settings.cache_dir, REPO_ROOT)
     system = V2System(
         root=root,
@@ -101,6 +112,8 @@ def _estimator(name: str, settings: EvalSettings, llm: LLMClient) -> System:
     """A system object used only for cost estimates (no servers started)."""
     if name == "no-context":
         return _no_context(settings, llm)
+    if name == "v3":
+        return V3System(Path(), 0, 1, Path())
     return V2System(Path(), "", "", "", 0, 0)
 
 

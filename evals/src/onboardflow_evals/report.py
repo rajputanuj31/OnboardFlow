@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -21,6 +22,15 @@ from onboardflow_evals.runner import Run
 from onboardflow_evals.systems.base import SystemOutput
 
 SLICES: tuple[Slice, ...] = ("popular", "fresh")
+
+
+# v3 records "grep({...})"; v2 records status lines like "code_reader: read_codebase_file(path)"
+# mixed with "code_reader: thinking..." which are not tool calls.
+_TOOL_RE = re.compile(r"^(?:[\w-]+: )?(?P<tool>[A-Za-z_]\w*)\(")
+
+
+def _tool_names(trace: list[str]) -> list[str]:
+    return [m["tool"] for m in (_TOOL_RE.match(entry) for entry in trace) if m]
 
 
 def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
@@ -185,12 +195,18 @@ class Report:
             rows,
         )
 
+    def _pairs(self) -> list[tuple[str, str]]:
+        """(base, other) comparisons, newest system last: v3 vs v2 is the headline."""
+        order = ["no-context", "v2", "v3"]
+        ranked = sorted(self.systems, key=lambda s: order.index(s) if s in order else len(order))
+        pairs = [(a, b) for i, a in enumerate(ranked) for b in ranked[i + 1 :]]
+        return sorted(pairs, key=lambda p: (p != ("v2", "v3"), p))
+
     def _paired(self, suite: str) -> str:
         if len(self.systems) < 2:
             return ""
         lines = ["Paired differences (same items; positive = second system higher):", ""]
-        base = self.systems[0]
-        for other in self.systems[1:]:
+        for base, other in self._pairs():
             if suite == "answer":
                 for slice_ in SLICES:
                     a, b = self.answer_scores(base, slice_), self.answer_scores(other, slice_)
@@ -211,6 +227,46 @@ class Report:
                         f"- {other} - {base}, hit@5: {diff.fmt(1, scale=100)} points (n={diff.n})"
                     )
         return "\n".join(lines)
+
+    def trajectory_section(self) -> str:
+        """How agentic systems searched: effort per question and the first tool they chose."""
+        rows = []
+        for system in self.systems:
+            outputs = [o for suite in self.items for o in self.run.outputs(system, suite)]
+            traced = [(o, _tool_names(o.tool_trace)) for o in outputs if o.error is None]
+            traced = [(o, names) for o, names in traced if names]
+            if not traced:
+                continue
+            calls = [len(names) for _, names in traced]
+            first = [names[0] for _, names in traced]
+            partial = [1.0 if o.stop_reason == "partial" else 0.0 for o, _ in traced]
+            top = ", ".join(
+                f"{t} {first.count(t) / len(first):.0%}"
+                for t in sorted(set(first), key=first.count, reverse=True)[:3]
+            )
+            rows.append(
+                [
+                    system,
+                    str(len(traced)),
+                    bootstrap_mean([float(c) for c in calls]).fmt(1),
+                    f"{percentile(calls, 95):.0f}",
+                    _pct(bootstrap_mean(partial)) if system == "v3" else "n/a",
+                    top,
+                ]
+            )
+        if not rows:
+            return "No tool traces recorded."
+        return _table(
+            [
+                "System",
+                "n",
+                "Tool calls / question",
+                "p95 tool calls",
+                "Partial answers (%)",
+                "First tool",
+            ],
+            rows,
+        )
 
     def render(self) -> str:
         meta = self.run.metadata()
@@ -251,6 +307,8 @@ class Report:
                 self.localization_section(),
                 "## Abstention (questions about features that do not exist)",
                 self.abstention_section(),
+                "## How the systems searched (trajectory)",
+                self.trajectory_section(),
                 "## Cost and latency",
                 self.ops_section(),
                 "## Known limitations of this run",

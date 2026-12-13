@@ -21,7 +21,7 @@ from onboardflow.ingest.pipeline import INGEST_JOB, IngestContext, mark_failed, 
 from onboardflow.main import create_app
 from onboardflow.settings import Settings
 from onboardflow.worker import Registered, Worker
-from tests.gitrepo import make_repo
+from tests.gitrepo import commit, make_repo
 
 pytestmark = pytest.mark.integration
 
@@ -31,11 +31,13 @@ class FakeGitHub:
     heads: dict[str, str] = field(default_factory=dict)  # "owner/name" -> sha
     size_kb: int = 10
 
-    async def repo_info(self, ref: RepoRef) -> RepoInfo:
+    async def repo_info(self, ref: RepoRef, commit: str | None = None) -> RepoInfo:
         sha = self.heads.get(ref.full_name.lower())
         if sha is None:
             raise RepoNotFoundError("Repository not found or not public.")
-        return RepoInfo(ref=ref, default_branch="main", size_kb=self.size_kb, head_sha=sha)
+        return RepoInfo(
+            ref=ref, default_branch="main", size_kb=self.size_kb, head_sha=commit or sha
+        )
 
 
 @dataclass
@@ -247,3 +249,26 @@ async def test_files_are_recorded_by_content_hash(env: Env, tmp_path: Path) -> N
         rows = (await session.execute(select(SnapshotFile.path, SnapshotFile.blob_sha256))).all()
     hashes = dict(rows)
     assert hashes["a.py"] == hashes["b.py"] != hashes["c.py"]
+
+
+async def test_a_specific_commit_can_be_pinned(env: Env, tmp_path: Path) -> None:
+    first = _add_origin(env, tmp_path, "acme/pinned", {"a.py": "v1\n"})
+    head = commit(env.origins["acme/pinned"], {"a.py": "v2\n", "b.py": "new\n"})
+    env.github.heads["acme/pinned"] = head
+
+    pinned = await env.client.post(
+        "/repos", json={"url": "https://github.com/acme/pinned", "commit": first}
+    )
+    latest = await env.client.post("/repos", json={"url": "https://github.com/acme/pinned"})
+    assert pinned.json()["commit_sha"] == first
+    assert latest.json()["commit_sha"] == head
+    assert pinned.json()["id"] != latest.json()["id"]  # two snapshots of one repo
+
+    await env.worker.run_once()
+    await env.worker.run_once()
+    old = (await env.client.get(f"/snapshots/{pinned.json()['id']}")).json()
+    assert old["file_count"] == 1  # the old commit has only a.py
+    bad = await env.client.post(
+        "/repos", json={"url": "https://github.com/acme/pinned", "commit": "not-a-sha"}
+    )
+    assert bad.status_code == 422

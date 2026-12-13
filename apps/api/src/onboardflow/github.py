@@ -11,6 +11,7 @@ Security rules (design plan section 11):
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -36,6 +37,12 @@ class RepoNotFoundError(LookupError):
 
 class GitHubUnavailableError(RuntimeError):
     pass
+
+
+class GitHubRateLimitedError(GitHubUnavailableError):
+    def __init__(self, retry_after_s: int) -> None:
+        super().__init__(f"GitHub API rate limit reached; retry in {retry_after_s}s")
+        self.retry_after_s = retry_after_s
 
 
 @dataclass(frozen=True)
@@ -92,11 +99,22 @@ class GitHubClient:
             raise GitHubUnavailableError(f"GitHub API unreachable: {type(exc).__name__}") from exc
         if response.status_code == 404:
             raise RepoNotFoundError("Repository not found or not public.")
+        if (
+            response.status_code in (403, 429)
+            and response.headers.get("x-ratelimit-remaining") == "0"
+        ):
+            reset = int(response.headers.get("x-ratelimit-reset", "0") or 0)
+            retry = int(response.headers.get("retry-after", "0") or 0) or max(
+                reset - int(time.time()), 1
+            )
+            raise GitHubRateLimitedError(retry)
         if response.status_code >= 400:
             raise GitHubUnavailableError(f"GitHub API returned {response.status_code}")
         return response
 
-    async def repo_info(self, ref: RepoRef) -> RepoInfo:
+    async def repo_info(self, ref: RepoRef, commit: str | None = None) -> RepoInfo:
+        """Metadata plus the commit to ingest: `commit` (any unique prefix) if given, else the
+        default branch head."""
         data = (await self._get(f"/repos/{ref.owner}/{ref.name}")).json()
         if data.get("private") or data.get("visibility", "public") != "public":
             raise RepoNotFoundError("Repository not found or not public.")
@@ -104,7 +122,7 @@ class GitHubClient:
         branch = str(data["default_branch"])
         sha = (
             await self._get(
-                f"/repos/{canonical.owner}/{canonical.name}/commits/{branch}",
+                f"/repos/{canonical.owner}/{canonical.name}/commits/{commit or branch}",
                 accept="application/vnd.github.sha",
             )
         ).text.strip()

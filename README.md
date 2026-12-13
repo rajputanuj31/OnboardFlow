@@ -22,7 +22,8 @@ is X, what does this change break?* OnboardFlow v3 answers with citations to exa
 | Scaffold: API, typed config, Postgres + Qdrant, CI | done |
 | Eval harness (5 suites' worth of data, judge, paired CIs) | done; v2 baseline run pending |
 | Ingestion: whole repo per commit, background jobs, live progress | done |
-| Agent, retrieval, PR review, web app | planned |
+| Agent: grep/glob/read tools, router, budgets, cited answers, private threads | done |
+| Symbol index, semantic search, PR review, web app | planned |
 
 ## Run it locally
 Requirements: Docker, [uv](https://docs.astral.sh/uv/), make.

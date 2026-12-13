@@ -16,26 +16,80 @@ from pathlib import Path
 
 IGNORED_DIRS = frozenset(
     {
-        ".git", ".hg", ".svn", "node_modules", "bower_components", "vendor", "dist", "build",
-        ".venv", "venv", "env", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-        ".tox", ".nox", ".next", ".nuxt", "target", "coverage", ".idea", ".vscode",
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "bower_components",
+        "vendor",
+        "dist",
+        "build",
+        ".venv",
+        "venv",
+        "env",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".nox",
+        ".next",
+        ".nuxt",
+        "target",
+        "coverage",
+        ".idea",
+        ".vscode",
     }
-)  # fmt: skip
+)
 LOCKFILES = frozenset(
     {
-        "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
-        "Pipfile.lock", "Cargo.lock", "Gemfile.lock", "composer.lock", "go.sum", "bun.lockb",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "uv.lock",
+        "Pipfile.lock",
+        "Cargo.lock",
+        "Gemfile.lock",
+        "composer.lock",
+        "go.sum",
+        "bun.lockb",
     }
-)  # fmt: skip
+)
 LANGUAGES = {
-    ".py": "python", ".pyi": "python", ".ts": "typescript", ".tsx": "typescript",
-    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
-    ".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin", ".rb": "ruby", ".php": "php",
-    ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".hpp": "cpp", ".cs": "csharp",
-    ".swift": "swift", ".scala": "scala", ".sh": "shell", ".md": "markdown", ".rst": "rst",
-    ".toml": "toml", ".yaml": "yaml", ".yml": "yaml", ".json": "json", ".html": "html",
-    ".css": "css", ".sql": "sql",
-}  # fmt: skip
+    ".py": "python",
+    ".pyi": "python",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".rb": "ruby",
+    ".php": "php",
+    ".c": "c",
+    ".h": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cs": "csharp",
+    ".swift": "swift",
+    ".scala": "scala",
+    ".sh": "shell",
+    ".md": "markdown",
+    ".rst": "rst",
+    ".toml": "toml",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".json": "json",
+    ".html": "html",
+    ".css": "css",
+    ".sql": "sql",
+}
 _LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 _SNIFF_BYTES = 8192
 
@@ -70,8 +124,9 @@ def list_files(root: Path, max_files: int) -> list[Path]:
 def describe(root: Path, rel: Path, max_indexed_bytes: int) -> ScannedFile:
     full = root / rel
     if full.is_symlink():  # defensive: checkouts use core.symlinks=false
-        return ScannedFile(rel.as_posix(), hashlib.sha256(b"").hexdigest(), 0, None, None,
-                           False, "symlink")  # fmt: skip
+        return ScannedFile(
+            rel.as_posix(), hashlib.sha256(b"").hexdigest(), 0, None, None, False, "symlink"
+        )
     data = full.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     language = LANGUAGES.get(full.suffix.lower())

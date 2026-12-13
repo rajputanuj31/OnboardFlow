@@ -13,13 +13,14 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from onboardflow.db.models import Repo, Snapshot, SnapshotStatus
 from onboardflow.github import (
     GitHubClient,
+    GitHubRateLimitedError,
     GitHubUnavailableError,
     InvalidRepoURLError,
     RepoNotFoundError,
@@ -35,22 +36,33 @@ router = APIRouter(tags=["repos"])
 
 class AddRepoIn(BaseModel):
     url: str
+    commit: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{7,40}$",
+        description="Pin a commit (full or abbreviated sha). Default: the default branch head.",
+    )
 
 
 @router.post(
     "/repos",
     status_code=status.HTTP_202_ACCEPTED,
-    responses={200: {"model": SnapshotOut}, 400: {}, 404: {}, 413: {}, 502: {}},
+    responses={200: {"model": SnapshotOut}, 400: {}, 404: {}, 413: {}, 502: {}, 503: {}},
 )
 async def add_repo(body: AddRepoIn, request: Request, response: Response) -> SnapshotOut:
     settings: Settings = request.app.state.settings
     github: GitHubClient = request.app.state.github
     try:
-        info = await github.repo_info(parse_repo_url(body.url))
+        info = await github.repo_info(parse_repo_url(body.url), body.commit)
     except InvalidRepoURLError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except RepoNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except GitHubRateLimitedError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "GitHub's API rate limit was reached; try again shortly.",
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from exc
     except GitHubUnavailableError as exc:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, "GitHub is unavailable, try again."

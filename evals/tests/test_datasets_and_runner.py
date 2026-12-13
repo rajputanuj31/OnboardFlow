@@ -22,7 +22,7 @@ def test_committed_datasets_are_valid(suite: str) -> None:
 
 def test_dataset_sizes_match_the_plan() -> None:
     sizes = {suite: len(load_suite(DATA_DIR, suite)) for suite in SUITES}
-    assert sizes == {"answer": 116, "localization": 55, "abstention": 30}
+    assert sizes == {"answer": 156, "localization": 55, "abstention": 38}
 
 
 def test_abstention_items_cannot_carry_answers() -> None:

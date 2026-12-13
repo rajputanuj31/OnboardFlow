@@ -1,0 +1,7 @@
+# Default gitleaks rules plus reviewed false positives.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Eval judge text naming a model class from deepseek-ai/DeepInfer, not a credential"
+regexes = ['''DeepseekV41ForCausalLM''']

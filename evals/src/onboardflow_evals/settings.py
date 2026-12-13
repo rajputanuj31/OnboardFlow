@@ -51,6 +51,10 @@ class EvalSettings(BaseSettings):
     v2_qdrant_url: str = Field(default="http://localhost:6343", alias="EVAL_V2_QDRANT_URL")
     usage_proxy_port: int = Field(default=8199, alias="EVAL_USAGE_PROXY_PORT")
 
+    # v3 under test (API + worker started by the harness)
+    v3_port: int = Field(default=8200, alias="EVAL_V3_PORT")
+    v3_concurrency: int = Field(default=4, ge=1, le=16, alias="EVAL_V3_CONCURRENCY")
+
     data_dir: Path = EVALS_ROOT / "data"
     runs_dir: Path = EVALS_ROOT / "runs"
     reports_dir: Path = EVALS_ROOT / "reports"
@@ -63,6 +67,12 @@ class EvalSettings(BaseSettings):
 
     def system_config(self, system: str) -> dict[str, Any]:
         """Result-relevant config for one system under test (no secrets, no local paths)."""
+        if system == "v3":
+            return {
+                "model": "gpt-6.1-terra",
+                "router": "gpt-6-luna",
+                "architecture": "single agent + router",
+            }
         if system == "v2":
             return {
                 "version": "v2.0.0",
